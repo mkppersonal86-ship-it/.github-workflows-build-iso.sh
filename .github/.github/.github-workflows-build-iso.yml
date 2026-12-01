@@ -1,0 +1,64 @@
+name: Build NovaOS ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number (for example 0.1)"
+        default: "0.1"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space (the build needs about 25 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Build the ISO inside a Debian 12 container
+        run: |
+          chmod +x build-iso.sh
+          docker run --rm --privileged \
+            -e OS_VERSION="${{ inputs.version }}" \
+            -v "$PWD":/work -w /work debian:bookworm \
+            bash -c "apt-get update && apt-get install -y ca-certificates && ./build-iso.sh"
+
+      - name: Package the ISO
+        run: |
+          mkdir -p out
+          sudo mv build/*.iso "out/novaos-${{ inputs.version }}-amd64.iso"
+          cd out
+          sudo sha256sum "novaos-${{ inputs.version }}-amd64.iso" > SHA256SUMS.txt
+          # GitHub releases allow files up to 2 GB, so split big ISOs into parts
+          sudo split -b 1900M -d "novaos-${{ inputs.version }}-amd64.iso" "novaos-${{ inputs.version }}-amd64.iso.part"
+          sudo rm "novaos-${{ inputs.version }}-amd64.iso"
+          ls -lh
+
+      - name: Publish a release with the ISO parts
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: NovaOS ${{ inputs.version }}
+          body: |
+            To rebuild the ISO, join the parts:
+            `cat novaos-${{ inputs.version }}-amd64.iso.part* > novaos-${{ inputs.version }}-amd64.iso`
+            Then check it against SHA256SUMS.txt.
+          files: out/*
+
+      - name: Keep the build log if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build/build.log
+          if-no-files-found: ignore
